@@ -1,0 +1,954 @@
+import random
+import time
+import math
+import sys
+
+
+# ============================================================
+#   UTILITY FUNCTIONS
+# ============================================================
+
+def slow(text, delay=0.03):
+    for c in text:
+        print(c, end="", flush=True)
+        time.sleep(delay)
+    print()
+
+
+def sleep(sec=1):
+    time.sleep(sec)
+
+
+def display_hud(player_hp, player_max_hp, mana, mana_max, enemy_name, enemy_hp, enemy_max_hp):
+    print("\n=================== BATTLE ===================")
+    print(f"Your HP: {player_hp}/{player_max_hp}   |   Mana: {mana}/{mana_max}")
+    print(f"{enemy_name} HP: {enemy_hp}/{enemy_max_hp}")
+    print("==============================================\n")
+
+
+# ============================================================
+#   GLOBAL STATES
+# ============================================================
+
+gold = 0
+xp = 0
+STR = 0
+AGI = 0
+INT = 0
+HP_BASE = 0
+MAX_HP = 0
+HP = 0
+MAX_MANA = 0
+MANA = 0
+
+# battle states
+weaken_turns = 0
+shield_active = False
+freeze_turns = 0
+reduce_dmg_turns = 0
+radiance_turns = 0
+
+# ============================================================
+#   WEAPON + SPELL DATA
+# ============================================================
+
+str_weapons = {
+    "Iron Sword": 20,
+    "Hunter's Axe": 30,
+    "WarHammer": 45,
+    "Great Sword": 60
+}
+
+int_weapons = {
+    "Light Wand": {"damage": 10, "special": "Restores +5 mana on hit"},
+    "Sun Staff": {"damage": 20, "special": "Small burn chance"},
+    "Aurora Scepter": {"damage": 28, "special": "20% chance to stun"},
+    "Celestial Tome": {"damage": 35, "special": "Boosts spell dmg +10%"}
+}
+
+gleam_shot = {"name": "Gleam Shot", "mana_cost": 35, "damage": 25, "type": "damage"}
+illuminate_bind = {"name": "Illuminate Bind", "mana_cost": 40, "damage": 5, "type": "weaken"}
+radiant_heal = {"name": "Radiant Heal", "mana_cost": 70, "damage": 0, "type": "heal"}
+lightburst = {"name": "Lightburst", "mana_cost": 50, "damage": 35, "type": "damage"}
+aegis_lightshield = {"name": "Aegis Lightshield", "mana_cost": 60, "damage": 0, "type": "shield"}
+dawnbreaker = {"name": "Dawnbreaker Slash", "mana_cost": 70, "damage": 55, "type": "damage"}
+luminous_crescent = {"name": "Luminous Crescent", "mana_cost": 80, "damage": 60, "type": "multi"}
+solar_veil = {"name": "Solar Veil", "mana_cost": 75, "damage": 0, "type": "reduce"}
+crown_radiance = {"name": "Crown of Radiance", "mana_cost": 120, "damage": 0, "type": "radiance"}
+judgement_ray = {"name": "Judgement Ray", "mana_cost": 130, "damage": 80, "type": "damage"}
+freeze_spell = {"name": "Freeze", "mana_cost": 50, "damage": 10, "type": "freeze"}
+
+# ============================================================
+#   CLASS DATA
+# ============================================================
+
+CLASSES = {
+    "1": ("Bruiser", 15, 8, 5, 12),
+    "2": ("Rogue", 5, 15, 8, 12),
+    "3": ("Mage", 5, 8, 15, 12),
+    "4": ("Duelist", 12, 12, 4, 12),
+    "5": ("Battlemage", 12, 4, 12, 12),
+    "6": ("Lightstrider", 4, 12, 12, 12),
+    "7": ("Paladin", 10, 8, 10, 12)
+}
+
+# ============================================================
+#   ENEMY DATA
+# ============================================================
+
+enemy_pool = [
+    ("Jiggy", [8, 8, 80], (20, 15, 30)),
+    ("Wonsee", [7, 7, 70], (20, 25, 35)),
+    ("Psycho", [12, 12, 100], (30, 40, 55)),
+    ("Flexer", [15, 12, 120], (50, 55, 60)),
+    ("Jumpout", [10, 10, 90], (25, 30, 40))
+]
+
+
+# ============================================================
+#   MECHANICS (Dodge + Loot)
+# ============================================================
+
+def dodge(agi):
+    return min(0.05 + agi * 0.04, 0.75)
+
+
+def gain_loot():
+    loot_table = [
+        ("Glowing Fragment", "A faint mana-charged shard."),
+        ("Old Fang", "A chipped fang from a beast."),
+        ("beat it v3", "An ancient tablet carved with foreign writings."),
+        ("talk2me", "An ancient tablet carved with foreign writings."),
+        ("Blood Vial", "Heals 20 HP."),
+        ("Mana Petal", "Restores 20 mana."),
+        ("Blood Flask", "Heals 40 HP."),
+        ("Mana Flower", "Restores 40 mana."),
+        ("Pouch of Coins", "Grants 10 gold."),
+        ("Bag of Coins", "Grants 20 gold.")
+    ]
+    return random.choice(loot_table)
+
+
+# ============================================================
+#   INVENTORY SYSTEM
+# ============================================================
+
+def open_inventory():
+    global STR, AGI, INT, HP, MANA, weapon, magic_weapon, inventory, gold
+
+    while True:
+        print("\n=========== INVENTORY ===========")
+        print(f"Gold: {gold}")
+        print(f"Weapon: {weapon[0]} (DMG {weapon[1]})")
+
+        if magic_weapon:
+            print(f"Magic Weapon: {magic_weapon[0]} ({magic_weapon[1]['damage']} DMG)")
+
+        print("\nItems:")
+        if not inventory["Items"]:
+            print(" (No items)")
+        else:
+            for i, item in enumerate(inventory["Items"], 1):
+                print(f" {i}. {item[0]} — {item[1]}")
+
+        print("\nOptions:")
+        print("1. Use Item")
+        print("2. Equip STR Weapon")
+        print("3. Equip INT Weapon")
+        print("4. Exit")
+
+        choice = input("> ")
+
+        # USE ITEM
+        if choice == "1":
+            if not inventory["Items"]:
+                print("No items.")
+                continue
+
+            pick = int(input("Choose item #: ")) - 1
+            if pick < 0 or pick >= len(inventory["Items"]):
+                continue
+
+            item = inventory["Items"][pick]
+
+            if item[0] == "Blood Vial":
+                healed = min(MAX_HP - HP, 20)
+                HP += healed
+                print(f"Healed {healed} HP!")
+                inventory["Items"].pop(pick)
+            elif item[0] == "Blood Flask":
+                healed = min(MAX_HP - HP, 40)
+                HP += healed
+                print(f"Healed {healed} HP!")
+                inventory["Items"].pop(pick)
+            elif item[0] == "Mana Petal":
+                restored = min(MAX_MANA - MANA, 20)
+                MANA += restored
+                print(f"Restored {restored} mana!")
+                inventory["Items"].pop(pick)
+            elif item[0] == "Mana Flower":
+                restored = min(MAX_MANA - MANA, 40)
+                MANA += restored
+                print(f"Restored {restored} mana!")
+                inventory["Items"].pop(pick)
+            elif item[0] == "beat it v3":
+                slow(f"Been a minute since my dealer put some time in.")
+                slow(f"Hoes on my phone, SRT man this shi whinin.")
+                slow(f"Business, I just handle business, I'on want talk co-signin.")
+                slow(f"10 piece to my fking dentist, my new smile stay shinin.")
+                gold += 10
+                slow("+10 Gold!")
+                inventory["Items"].pop(pick)
+            elif item[0] == "talk2me":
+                slow(f"Been a minute since my dealer put some time in.")
+                slow(f"Hoes on my phone, SRT man this shi whinin.")
+                slow(f"Business, I just handle business, I'on want talk co-signin.")
+                slow(f"10 piece to my fking dentist, my new smile stay shinin.")
+                gold += 10
+                slow("+10 Gold!")
+                inventory["Items"].pop(pick)
+            elif item[0] == "Pouch of Coins":
+                gold += 10
+                slow("+10 Gold!")
+                inventory["Items"].pop(pick)
+            elif item[0] == "Bag of Coins":
+                gold += 20
+                slow("+20 Gold!")
+                inventory["Items"].pop(pick)
+            elif item[0] == "Attribute Token":
+
+                print("\nChoose stat to increase by +2:")
+                print("1. STR")
+                print("2. AGI")
+                print("3. INT")
+                pick_attr = input("> ")
+
+                if pick_attr == "1":
+                    STR += 2
+                    print("Strength increased!")
+                elif pick_attr == "2":
+                    AGI += 2
+                    print("Agility increased!")
+                elif pick_attr == "3":
+                    INT += 2
+                    print("Intelligence increased!")
+
+                # Recalculate HP + Mana scaling
+                MAX_HP = int((HP_BASE * 10) + max(0, (STR + AGI + INT) // 4))
+                HP = min(HP, MAX_HP)
+
+                MAX_MANA = INT * 10
+                MANA = min(MANA, MAX_MANA)
+
+                inventory["Items"].pop(pick)
+
+        # EQUIP STR WEAPON
+        elif choice == "2":
+            print("\nAvailable STR Weapons:")
+            for i, (name, dmg) in enumerate(str_weapons.items(), 1):
+                print(f"{i}. {name} — {dmg} DMG")
+
+            pick = int(input("Choose #: ")) - 1
+            if pick in range(len(str_weapons)):
+                key = list(str_weapons.keys())[pick]
+                weapon = (key, str_weapons[key])
+                print(f"Equipped {key}!")
+            continue
+
+        # EQUIP INT WEAPON
+        elif choice == "3":
+            print("\nAvailable INT Weapons:")
+            for i, (name, data) in enumerate(int_weapons.items(), 1):
+                print(f"{i}. {name} — {data['damage']} DMG — {data['special']}")
+
+            pick = int(input("Choose #: ")) - 1
+            if pick in range(len(int_weapons)):
+                key = list(int_weapons.keys())[pick]
+                magic_weapon = (key, int_weapons[key])
+                print(f"Equipped {key}!")
+            continue
+
+        else:
+            print("Item can't be used.")
+            return
+
+
+# ============================================================
+#   TRAVEL EVENTS SYSTEM
+# ============================================================
+
+def random_event():
+    """Called during travel. Returns after resolving an event."""
+    global HP, MAX_HP, MANA, MAX_MANA, gold, inventory
+
+    event_roll = random.random()
+
+    # --------------- Healing Shrine ---------------
+    if event_roll < 0.15:
+        slow("\n✨ You discover a glowing Sun Shrine...")
+        heal = random.randint(20, 50)
+        healed = min(MAX_HP - HP, heal)
+        HP += healed
+        slow(f"The shrine restores {healed} HP!")
+        return
+
+    # --------------- Mana Fountain ---------------
+    elif event_roll < 0.28:
+        slow("\n🔮 A fountain of pure mana flows quietly...")
+        restore = random.randint(15, 40)
+        gained = min(MAX_MANA - MANA, restore)
+        MANA += gained
+        slow(f"You absorb {gained} mana.")
+        return
+
+    # --------------- Treasure Chest ---------------
+    elif event_roll < 0.43:
+        slow("\n💰 You find an old chest in the dirt...")
+        if random.random() < 0.80:
+            gold_gain = random.randint(10, 40)
+            gold += gold_gain
+            slow(f"You open it and find {gold_gain} gold!")
+        else:
+            item = gain_loot()
+            inventory["Items"].append(item)
+            slow(f"You found: {item[0]} — {item[1]}")
+        return
+
+    # --------------- Ambushed! ---------------
+    elif event_roll < 0.58:
+        slow("\n⚠ Ambush! A shadow emerges from behind!")
+        enemy = random.choice(enemy_pool)
+        name, stats, mv = enemy
+        battle(name, stats, mv)
+        return
+
+    # --------------- Mysterious Merchant ---------------
+    elif event_roll < 0.68:
+        slow("\n🧿 A cloaked merchant appears unexpectedly...")
+        shop()
+        return
+
+    # --------------- Ancient Statue (Buff/Cursed) ---------------
+    elif event_roll < 0.78:
+        slow("\n🗿 You discover an ancient stone statue.")
+        outcome = random.random()
+
+        if outcome < 0.5:
+            slow("A blessing washes over you! (+10 Max HP)")
+            MAX_HP += 10
+            HP = MAX_HP
+        else:
+            slow("A dark aura curses you... (-5 Max Mana)")
+            MAX_MANA = max(10, MAX_MANA - 5)
+            if MANA > MAX_MANA:
+                MANA = MAX_MANA
+
+        return
+
+    # --------------- Nothing Happens ---------------
+    else:
+        slow("\n🌫 The path is quiet… nothing happens.")
+        return
+
+
+# ============================================================
+#   SHOP SYSTEM
+# ============================================================
+
+def shop():
+    global gold, inventory, weapon, magic_weapon
+
+    slow("\nA traveling merchant appears...")
+
+    while True:
+        print("\n=========== SHOP ===========")
+        print(f"Gold: {gold}")
+        print("1. Buy STR Weapon")
+        print("2. Buy INT Weapon")
+        print("3. Buy Items")
+        print("4. Sell Loot")
+        print("5. Leave")
+
+        choice = input("> ")
+
+        # BUY STR WEAPON
+        if choice == "1":
+            for i, (name, dmg) in enumerate(str_weapons.items(), 1):
+                print(f"{i}. {name} — {dmg} DMG — {dmg * 2} gold")
+
+            pick = int(input("Choose #: ")) - 1
+            if pick not in range(len(str_weapons)):
+                continue
+
+            key = list(str_weapons.keys())[pick]
+            cost = str_weapons[key] * 2
+
+            if gold < cost:
+                print("Not enough gold.")
+                continue
+
+            gold -= cost
+            weapon = (key, str_weapons[key])
+            print(f"Purchased and equipped {key}!")
+
+        # BUY INT WEAPON
+        elif choice == "2":
+            for i, (name, data) in enumerate(int_weapons.items(), 1):
+                cost = data["damage"] * 3
+                print(f"{i}. {name} — {data['damage']} DMG — {cost} gold")
+
+            pick = int(input("Choose #: ")) - 1
+            if pick not in range(len(int_weapons)):
+                continue
+
+            key = list(int_weapons.keys())[pick]
+            cost = int_weapons[key]["damage"] * 3
+
+            if gold < cost:
+                print("Not enough gold.")
+                continue
+
+            gold -= cost
+            magic_weapon = (key, int_weapons[key])
+            print(f"Equipped {key}!")
+
+        # BUY ITEMS
+        elif choice == "3":
+            print("\n1. Vial of Light (30 HP) — 30 gold")
+            print("2. Mana Petal (20 Mana) — 25 gold")
+            item_choice = input("> ")
+
+            if item_choice == "1" and gold >= 30:
+                gold -= 30
+                inventory["Items"].append(("Vial of Light", "Heals 30 HP"))
+                print("Purchased.")
+            elif item_choice == "2" and gold >= 25:
+                gold -= 25
+                inventory["Items"].append(("Mana Petal", "Restores 20 mana"))
+                print("Purchased.")
+            else:
+                print("Not enough gold.")
+
+        # SELL ITEMS
+        elif choice == "4":
+            print("\nSellable Items:")
+            for i, item in enumerate(inventory["Items"], 1):
+                print(f"{i}. {item[0]} — sells for 10 gold")
+
+            pick = int(input("Sell #: ")) - 1
+            if pick not in range(len(inventory["Items"])):
+                continue
+
+            print(f"Sold {inventory['Items'][pick][0]} for 10 gold.")
+            gold += 10
+            inventory["Items"].pop(pick)
+
+        else:
+            slow("You leave the shop.")
+            return
+
+
+# ============================================================
+#   TRAVEL PHASE
+# ============================================================
+
+def travel_phase():
+    slow("\nYou continue traveling...")
+    for _ in range(random.randint(3, 6)):
+        print(random.choice(["Wandering...", "Roaming...", "Exploring...", "Searching..."]))
+        sleep(0.3)
+
+    # 🔥 Trigger a random event (60% chance)
+    if random.random() < 0.60:
+        random_event()
+
+    # allow inventory / dungeon check
+    while True:
+        choice = input("\n(I) Inventory   (D) Dungeon   (A) Adventure   (C) Continue: ").lower()
+
+        if choice == "i":
+            open_inventory()
+        elif choice == "d":
+            enter_dungeon()
+        elif choice == "a":
+            adventure_mode()
+            break
+        else:
+            break
+
+
+# ============================================================
+#   ADVENTURE MODE (NODE PROGRESSION)
+# ============================================================
+
+ADVENTURE_LEVEL = 1
+
+
+def scale_enemy(base_stats, level):
+    """Scales enemy stats based on adventure level."""
+    str_, agi_, hp_ = base_stats
+    return [
+        str_ + level * 2,
+        agi_ + level * 1,
+        hp_ + level * 15
+    ]
+
+
+def adventure_mode():
+    global ADVENTURE_LEVEL
+
+    slow(f"\n📜 Entering Adventure Mode — Chapter {ADVENTURE_LEVEL}")
+
+    # 3 stages + 1 boss per chapter
+    stages = ["Path Encounter", "Ruined Camp", "Ancient Crossing", "Chapter Boss"]
+
+    for stage_index, stage_name in enumerate(stages):
+        slow(f"\n=== {stage_name} ===")
+
+        if stage_name == "Chapter Boss":
+            # generate a boss
+            boss = generate_boss()
+            name, stats, mv = boss
+
+            # scale boss
+            scaled_stats = [
+                stats[0] + ADVENTURE_LEVEL * 3,
+                stats[1] + ADVENTURE_LEVEL * 2,
+                stats[2] + ADVENTURE_LEVEL * 30
+            ]
+
+            slow(f"\n🔥 Boss Encounter: {name} 🔥")
+            battle(name, scaled_stats, mv)
+
+            slow("\n🏆 Chapter Complete!")
+            ADVENTURE_LEVEL += 1
+            return
+
+        else:
+            # normal stage enemy
+            enemy = random.choice(enemy_pool)
+            name, stats, mv = enemy
+            scaled_stats = scale_enemy(stats, ADVENTURE_LEVEL)
+
+            battle(name, scaled_stats, mv)
+
+            # mid-chapter loot
+            if random.random() < 0.40:
+                loot = gain_loot()
+                inventory["Items"].append(loot)
+                slow(f"💠 Found loot: {loot[0]} — {loot[1]}")
+
+
+# ============================================================
+#   BATTLE SYSTEM
+# ============================================================
+
+def battle(enemy_name, stats, moves):
+    global HP, MANA, gold, xp
+    global weaken_turns, shield_active, freeze_turns, reduce_dmg_turns, radiance_turns
+
+    enemy_hp = stats[2]
+    enemy_max = stats[2]
+
+    slow(f"\nA {enemy_name} appears!")
+
+    turn = 1 if AGI > stats[1] else 2
+
+    while HP > 0 and enemy_hp > 0:
+
+        display_hud(HP, MAX_HP, MANA, MAX_MANA, enemy_name, enemy_hp, enemy_max)
+
+        # ---------------- PLAYER TURN ----------------
+        if turn == 1:
+            action = input("(A)ttack  (S)pell  (I)tem: ").lower()
+
+            # ----- USE ITEM -----
+            if action == "i":
+                if not inventory["Items"]:
+                    slow("You have no usable items!")
+                    continue
+
+                print("\nYour Items:")
+                usable = []
+                for i, item in enumerate(inventory["Items"], 1):
+                    if item[0] in ["Vial of Light", "Mana Petal"]:
+                        usable.append((i, item))
+
+                if not usable:
+                    slow("No usable items!")
+                    continue
+
+                for idx, item in usable:
+                    print(f"{idx}. {item[0]} — {item[1]}")
+
+                pick = int(input("Use which item? #: ")) - 1
+                if pick < 0 or pick >= len(inventory["Items"]):
+                    slow("Invalid.")
+                    continue
+
+                item = inventory["Items"][pick]
+
+                # Healing item
+                if item[0] == "Vial of Light":
+                    healed = min(MAX_HP - HP, 30)
+                    HP += healed
+                    slow(f"You healed {healed} HP!")
+                    inventory["Items"].pop(pick)
+                    turn = 2
+                    continue
+
+                # Mana restore item
+                elif item[0] == "Mana Petal":
+                    restored = min(MAX_MANA - MANA, 20)
+                    MANA += restored
+                    slow(f"You restored {restored} mana!")
+                    inventory["Items"].pop(pick)
+                    turn = 2
+                    continue
+
+                # Attribute tokens cannot be used in combat
+                else:
+                    slow("You can't use that in battle!")
+                    continue
+
+            # ATTACK
+            elif action == "a":
+                dmg = weapon[1]
+                if radiance_turns > 0:
+                    dmg += 30
+
+                enemy_hp -= dmg
+                slow(f"You dealt {dmg} damage!")
+
+                MANA = min(MAX_MANA, MANA + 20)
+                turn = 2
+                continue
+
+            # SPELL
+            elif action == "s":
+                if not spellbook:
+                    slow("You know no spells!")
+                    turn = 2
+                    continue
+
+                print("\nAvailable Spells:")
+                for i, sp in enumerate(spellbook, 1):
+                    print(f"{i}. {sp['name']} ({sp['mana_cost']} mana)")
+
+                pick = int(input("Choose #: ")) - 1
+                if pick < 0 or pick >= len(spellbook):
+                    slow("Invalid.")
+                    continue
+
+                spell = spellbook[pick]
+
+                if MANA < spell["mana_cost"]:
+                    slow("Not enough mana!")
+                    continue
+
+                MANA -= spell["mana_cost"]
+                slow(f"You cast {spell['name']}!")
+
+                t = spell["type"]
+
+                if t == "damage":
+                    dmg = spell["damage"]
+                    if radiance_turns > 0:
+                        dmg += 30
+                    enemy_hp -= dmg
+                    slow(f"Dealt {dmg}!")
+
+                elif t == "multi":
+                    hit = spell["damage"] // 2
+                    total = hit * 2
+                    enemy_hp -= total
+                    slow(f"Two hits for {hit} each!")
+
+                elif t == "heal":
+                    healed = min(MAX_HP - HP, 40)
+                    HP += healed
+                    slow(f"Healed {healed} HP!")
+
+                elif t == "weaken":
+                    weaken_turns = 1
+                    slow("Enemy weakened!")
+
+                elif t == "shield":
+                    shield_active = True
+                    slow("Shield activated!")
+
+                elif t == "reduce":
+                    reduce_dmg_turns = 2
+                    slow("Damage reduction active!")
+
+                elif t == "radiance":
+                    radiance_turns = 3
+                    slow("Radiance mode activated!")
+
+                elif t == "freeze":
+                    freeze_turns = 1
+                    enemy_hp -= spell["damage"]
+                    slow("Enemy frozen!")
+
+                MANA = min(MAX_MANA, MANA + 10)
+                turn = 2
+                continue
+
+        # ---------------- ENEMY TURN ----------------
+        else:
+
+            if freeze_turns > 0:
+                slow(f"{enemy_name} is frozen!")
+                freeze_turns -= 1
+                turn = 1
+                continue
+
+            dmg = random.choice(moves)
+
+            if weaken_turns > 0:
+                dmg = int(dmg * 0.7)
+                weaken_turns -= 1
+
+            if reduce_dmg_turns > 0:
+                dmg = int(dmg * 0.5)
+                reduce_dmg_turns -= 1
+
+            if random.random() < dodge(AGI):
+                slow("You dodged the attack!")
+                turn = 1
+                continue
+
+            if shield_active:
+                slow("Your shield blocks the hit!")
+                shield_active = False
+                turn = 1
+                continue
+
+            HP -= dmg
+            slow(f"{enemy_name} dealt {dmg} damage!")
+
+            turn = 1
+
+    # ---------------- BATTLE END ----------------
+
+    if HP <= 0:
+        slow("\nYou have fallen...")
+        sys.exit()
+
+    slow(f"\nYou defeated {enemy_name}!")
+    xp += 10
+    reward = random.randint(5, 20)
+    gold += reward
+    slow(f"Gold +{reward}")
+
+    loot = gain_loot()
+    inventory["Items"].append(loot)
+    slow(f"Looted: {loot[0]} — {loot[1]}")
+
+    HP = MAX_HP
+    MANA = MAX_MANA
+    input("\nPress ENTER to continue...")
+
+
+# ============================================================
+#   DUNGEON SYSTEM
+# ============================================================
+
+def enter_dungeon():
+    global HP, MANA, MAX_HP, MAX_MANA, gold, xp, STR, AGI, INT
+
+    HP = MAX_HP
+    slow("\n🔥 You feel a shift in the air...")
+    slow("A Dungeon Gate materializes before you.")
+    choice = input("Enter the dungeon? (y/n): ").lower()
+
+    if choice != "y":
+        slow("You step away from the gate.")
+        return
+
+    slow("\n===== 🏰 DUNGEON DESCENT BEGIN =====")
+
+    # ------------------------------
+    #   FIGHT 4 NORMAL ENEMIES
+    # ------------------------------
+    for floor in range(1, 5):
+        slow(f"\n--- FLOOR {floor} ---")
+        enemy = random.choice(enemy_pool)
+        name, stats, mv = enemy
+        battle(name, stats, mv)
+
+        # Dungeon loot after each fight
+        if random.random() < 0.8:
+            loot = gain_loot()
+            inventory["Items"].append(loot)
+            slow(f"💠 Dungeon Loot Obtained: {loot[0]} — {loot[1]}")
+
+    # ------------------------------
+    #   FINAL BOSS
+    # ------------------------------
+
+    slow("\n🔥🔥 A powerful aura rises from below… 🔥🔥")
+    slow("You descend into the final chamber...")
+
+    boss = generate_boss()
+    boss_name, boss_stats, boss_moves = boss
+
+    slow(f"\n⚔ FINAL BOSS: {boss_name} ⚔")
+    battle(boss_name, boss_stats, boss_moves)
+
+    # ------------------------------
+    #   ATTRIBUTE REWARD
+    # ------------------------------
+    slow("\n✨ You defeated the Dungeon Boss!")
+    slow("You earned **+2 ATTRIBUTE POINTS**.")
+
+    inventory["Items"].append(("Attribute Token", "+2 attribute points"))
+
+    slow("Use it in your inventory to upgrade STR, AGI, or INT.\n")
+    slow("===== 🏰 DUNGEON COMPLETE =====\n")
+
+
+# ============================================================
+#   BOSS GENERATOR
+# ============================================================
+
+def generate_boss():
+    """
+    Returns:
+        name (str)
+        stats [STR, AGI, HP]
+        moves (tuple of dmg values)
+    """
+
+    possible_bosses = [
+        "Nine Vicious",
+        "Duwap Kaine",
+        "Summrs",
+        "Autumn!",
+        "KanKan"
+    ]
+
+    name = random.choice(possible_bosses)
+
+    # Boss difficulty scale
+    boss_str = random.randint(15, 22)
+    boss_agi = random.randint(10, 16)
+    boss_hp = random.randint(150, 240)
+
+    # Boss moves — stronger than enemies
+    moves = (
+        random.randint(35, 55),
+        random.randint(45, 70),
+        random.randint(50, 80)
+    )
+
+    return name, [boss_str, boss_agi, boss_hp], moves
+
+
+# ============================================================
+#   CHARACTER CREATION (MUST COME AFTER SYSTEM FUNCTIONS)
+# ============================================================
+
+slow("Choose your path:", 0.04)
+print("\n1. Choose a Class")
+print("2. Create Custom Build")
+choice_type = input("> ")
+
+# ---- CLASS SELECTION ----
+if choice_type == "1":
+    print("\nSelect a Class:")
+    for k, v in CLASSES.items():
+        print(f"{k}. {v[0]}  ({v[1]} STR, {v[2]} AGI, {v[3]} INT, {v[4]} HP)")
+
+    pick = input("> ")
+    if pick not in CLASSES:
+        pick = "1"
+
+    CLASS_NAME, STR, AGI, INT, HP_BASE = CLASSES[pick]
+    MAX_HP = HP_BASE * 10
+    HP = MAX_HP
+    MAX_MANA = INT * 10
+    MANA = MAX_MANA
+
+# ---- CUSTOM BUILD ----
+else:
+    total = 40
+    STR = int(input("STR: "))
+    total -= STR
+    AGI = int(input(f"AGI (Remaining {total}): "))
+    total -= AGI
+    INT = int(input(f"INT (Remaining {total}): "))
+    total -= INT
+    H = int(input(f"Health (Remaining {total}): "))
+    total -= H
+
+    if total > 0:
+        H += total
+
+    MAX_HP = math.ceil((H * 1.2) * 10 / 10)
+    HP = MAX_HP
+    MAX_MANA = INT * 10
+    MANA = MAX_MANA
+    CLASS_NAME = "Custom Class"
+
+# ---- ASSIGN WEAPONS ----
+if STR >= 15:
+    weapon = ("Great Sword", 60)
+elif STR >= 12:
+    weapon = ("WarHammer", 45)
+elif STR >= 8:
+    weapon = ("Hunter's Axe", 30)
+elif STR >= 4:
+    weapon = ("Iron Sword", 20)
+else:
+    weapon = ("Wooden Stick", 5)
+
+magic_weapon = None
+if INT >= 4:
+    magic_weapon = random.choice(list(int_weapons.items()))
+
+# ---- SPELL UNLOCK ----
+spellbook = []
+if INT >= 4: spellbook.append(gleam_shot)
+if INT >= 6: spellbook.extend([illuminate_bind, lightburst])
+if INT >= 8: spellbook.extend([radiant_heal, dawnbreaker, freeze_spell])
+if INT >= 10: spellbook.extend([aegis_lightshield, luminous_crescent])
+if INT >= 13: spellbook.append(solar_veil)
+if INT == 15: spellbook.extend([judgement_ray, crown_radiance])
+
+# ---- INVENTORY ----
+inventory = {
+    "Weapon": weapon,
+    "MagicWeapon": magic_weapon,
+    "Items": [],
+    "Spells": spellbook
+}
+
+slow("\n===== CHARACTER SHEET =====")
+print(f"Class: {CLASS_NAME}")
+print(f"STR: {STR}, AGI: {AGI}, INT: {INT}")
+print(f"HP: {MAX_HP}, Mana: {MAX_MANA}")
+print(f"Weapon: {weapon[0]} ({weapon[1]} dmg)")
+
+if magic_weapon:
+    print(f"Magic Weapon: {magic_weapon[0]} ({magic_weapon[1]['damage']} dmg)")
+else:
+    print("Magic Weapon: None")
+
+print("Spells:")
+for s in spellbook:
+    print(" -", s['name'])
+
+input("\nPress ENTER to begin your journey...")
+
+# ============================================================
+#   MAIN GAME LOOP
+# ============================================================
+
+slow("\nYour endless journey begins...\n")
+
+while True:
+    travel_phase()
+    enemy = random.choice(enemy_pool)
+    name, stats, mv = enemy
+    battle(name, stats, mv)
